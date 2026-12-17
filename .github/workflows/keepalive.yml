@@ -1,0 +1,47 @@
+name: Keep VideoBreakout alive
+
+on:
+  schedule:
+    # Render free web services spin down after 15 minutes without traffic.
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Ping /health
+        run: |
+          for i in 1 2 3 4; do
+            code=$(curl -sS -o /tmp/health.json -w '%{http_code}' --max-time 90 https://videobreakout.com/health || true)
+            echo "attempt $i: HTTP $code $(cat /tmp/health.json 2>/dev/null)"
+            if [ "$code" = "200" ] && grep -q '"status"' /tmp/health.json; then
+              exit 0
+            fi
+            sleep 20
+          done
+          echo "Health check failed"
+          exit 1
+
+      - name: Check heartbeat day
+        id: hb
+        run: echo "day=$(date -u +%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        if: github.event_name == 'schedule' && steps.hb.outputs.day == '01'
+        uses: actions/checkout@v4
+
+      - name: Monthly heartbeat commit
+        if: github.event_name == 'schedule' && steps.hb.outputs.day == '01'
+        run: |
+          date -u +%Y-%m-%dT%H:%M:%SZ > heartbeat.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add heartbeat.txt
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: monthly heartbeat $(date -u +%Y-%m)"
+          git push
